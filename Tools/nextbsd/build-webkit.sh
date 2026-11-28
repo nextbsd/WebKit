@@ -46,10 +46,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 if [ -z "${NEXTBSD_ENV_READY:-}" ]; then
     # shellcheck disable=SC1091
     . "$NEXTBSD_SDK/env.sh"
+    unset CONFIG_SITE CPATH LIBRARY_PATH LD_LIBRARY_PATH
 fi
 export PKG_CONFIG=pkgconf
 export PKG_CONFIG_SYSROOT_DIR="$NEXTBSD_SDK"
-unset CONFIG_SITE CPATH LIBRARY_PATH LD_LIBRARY_PATH
 S="$NEXTBSD_SDK"
 
 phase_setup() {

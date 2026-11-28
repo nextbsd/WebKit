@@ -44,5 +44,9 @@ export NEXTBSD_CLANG_BINDIR=/usr/bin NEXTBSD_CC_DIR="$w" NEXTBSD_ENV_READY=1
 export PKG_CONFIG_LIBDIR="$NEXTBSD_SDK/usr/libdata/pkgconfig:$NEXTBSD_SDK/usr/X11/lib/pkgconfig"
 export PKG_CONFIG_PATH="$NEXTBSD_SDK/System/Library/Libraries/pkgconfig"
 export PATH="/usr/local/bin:$PATH:/System/Library/Tools"
+# Host tools built into /usr/local (glib-compile-resources and the xmllint it
+# runs) need /usr/local/lib, which NextBSD's run-time linker doesn't search
+# yet. Only host programs run here; the target's libraries come from the SDK.
+export LD_LIBRARY_PATH=/usr/local/lib
 export SRC="${SRC:-$(cd "$here/../.." && pwd)}" T BUILD
 exec "$here/build-webkit.sh" "$@"

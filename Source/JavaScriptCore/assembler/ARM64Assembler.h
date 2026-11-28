@@ -4102,6 +4102,10 @@ public:
             linuxPageFlush(current, current + page);
 
         linuxPageFlush(current, end);
+#elif OS(FREEBSD)
+        // FreeBSD lets user space clean and invalidate the caches by virtual
+        // address (DC CVAU / IC IVAU), which is what this builtin emits.
+        __builtin___clear_cache(static_cast<char*>(code), static_cast<char*>(code) + size);
 #elif OS(WINDOWS)
         FlushInstructionCache(GetCurrentProcess(), code, size);
 #else

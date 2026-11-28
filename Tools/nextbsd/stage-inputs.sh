@@ -19,7 +19,7 @@
 #
 # Environment: T (amd64 | arm64), OUT (a new directory), GH_TOKEN.
 # =============================================================================
-set -euo pipefail
+set -eu
 : "${T:?set T to amd64 or arm64}"
 : "${OUT:?set OUT to a new directory}"
 

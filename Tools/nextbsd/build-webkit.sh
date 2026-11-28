@@ -25,7 +25,7 @@
 # BUILD (the build directory).
 # =============================================================================
 
-set -euo pipefail
+set -eu
 
 : "${NEXTBSD_SDK:?set NEXTBSD_SDK to the GNUstep SDK}"
 : "${T:?set T to amd64 or arm64}"

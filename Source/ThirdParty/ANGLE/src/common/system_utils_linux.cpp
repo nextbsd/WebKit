@@ -48,6 +48,12 @@ const char *GetSharedLibraryExtension()
     return "so";
 }
 
+// FreeBSD (and NextBSD) build this file as WebKit's non-Apple Unix, but have no
+// CLOCK_MONOTONIC_RAW.
+#ifndef CLOCK_MONOTONIC_RAW
+#    define CLOCK_MONOTONIC_RAW CLOCK_MONOTONIC
+#endif
+
 double GetCurrentSystemTime()
 {
     struct timespec currentTime;

@@ -28,10 +28,18 @@ if (NOT _sdk)
     message(FATAL_ERROR "NEXTBSD_SDK is not set; run through Tools/nextbsd/build-webkit.sh")
 endif ()
 
-set(CMAKE_C_COMPILER      "${_sdk}/bin/clang")
-set(CMAKE_CXX_COMPILER    "${_sdk}/bin/clang++")
-set(CMAKE_OBJC_COMPILER   "${_sdk}/bin/clang")
-set(CMAKE_OBJCXX_COMPILER "${_sdk}/bin/clang++")
+# NEXTBSD_CC_DIR overrides where clang and clang++ come from: a NextBSD
+# build host (Tools/nextbsd/xps-cross.sh) has its own /System, so it puts
+# wrappers there that also point /System into the SDK.
+if (DEFINED ENV{NEXTBSD_CC_DIR})
+    set(_ccdir "$ENV{NEXTBSD_CC_DIR}")
+else ()
+    set(_ccdir "${_sdk}/bin")
+endif ()
+set(CMAKE_C_COMPILER      "${_ccdir}/clang")
+set(CMAKE_CXX_COMPILER    "${_ccdir}/clang++")
+set(CMAKE_OBJC_COMPILER   "${_ccdir}/clang")
+set(CMAKE_OBJCXX_COMPILER "${_ccdir}/clang++")
 set(CMAKE_AR      "${_sdk}/bin/ar"      CACHE FILEPATH "")
 set(CMAKE_RANLIB  "${_sdk}/bin/ranlib"  CACHE FILEPATH "")
 set(CMAKE_NM      "${_sdk}/bin/nm"      CACHE FILEPATH "")

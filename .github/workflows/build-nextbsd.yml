@@ -5,7 +5,15 @@ name: Build WebKit for NextBSD (WPE + GNUstep)
 # container, against nextbsd-gnustep's GNUstep SDK with nextbsd-webkit-support
 # staged into it (Tools/nextbsd/). E52, nextbsd/nextbsd#740.
 #
-# Manual runs only: a build takes hours, so nothing starts it automatically.
+# Manual runs only: a build takes hours, so nothing starts it automatically
+# (not pushes, not merges). Iterate on a NextBSD machine first
+# (Tools/nextbsd/xps-cross.sh); run this to confirm.
+#
+# ccache: every compile goes through ccache (the SDK's nextbsd-cc with
+# NEXTBSD_CCACHE), its directory lives in the build directory so it travels
+# with it from job to job, and it is saved to the Actions cache at the end of a
+# run (or when a job fails) and restored at the start of the next run, so a
+# rebuild after a small change recompiles only what changed.
 # A full build is longer than a GitHub-hosted job may run (6 hours), so each
 # arch builds in up to three jobs of about five hours of ninja; each job hands
 # its build directory to the next, which carries on. The third job installs
@@ -15,9 +23,6 @@ name: Build WebKit for NextBSD (WPE + GNUstep)
 
 on:
   workflow_dispatch:
-  # TEMPORARY, development branch only: removed before this goes to gnustep.
-  push:
-    branches: [nextbsd-ci]
 
 env:
   # The WebKit checkout and the build directory have the same paths in every
@@ -72,6 +77,15 @@ jobs:
           echo "NEXTBSD_SDK=$sdk" >> "$GITHUB_ENV"
           echo "SRC=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           echo "T=$T" >> "$GITHUB_ENV"
+          echo "NEXTBSD_CCACHE=1" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$BUILD/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=6G" >> "$GITHUB_ENV"
+      - name: Restore ccache from the last run
+        uses: actions/cache/restore@v4
+        with:
+          path: /__w/build/.ccache
+          key: ccache-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.arch }}-
       - name: Check the build environment
         run: Tools/nextbsd/build-webkit.sh setup
       - name: Configure
@@ -82,6 +96,12 @@ jobs:
           rc=0
           Tools/nextbsd/build-webkit.sh build 300 || rc=$?
           [ $rc = 0 ] || [ $rc = 3 ]
+      - name: Save ccache
+        if: failure()
+        uses: actions/cache/save@v4
+        with:
+          path: /__w/build/.ccache
+          key: ccache-${{ matrix.arch }}-${{ github.run_id }}-1
       - &pack
         name: Pack the build directory
         run: tar -C "$(dirname "$BUILD")" -cf - "$(basename "$BUILD")" | zstd -T0 -3 -q -o /tmp/build.tar.zst
@@ -110,6 +130,12 @@ jobs:
         name: Unpack the build directory
         run: zstd -d -q -c /tmp/build.tar.zst | tar -C "$(dirname "$BUILD")" -xf - && rm /tmp/build.tar.zst
       - *build
+      - name: Save ccache
+        if: failure()
+        uses: actions/cache/save@v4
+        with:
+          path: /__w/build/.ccache
+          key: ccache-${{ matrix.arch }}-${{ github.run_id }}-2
       - *pack
       - uses: actions/upload-artifact@v4
         with:
@@ -135,6 +161,12 @@ jobs:
       - *unpack
       - name: Build (must finish)
         run: Tools/nextbsd/build-webkit.sh build 310
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /__w/build/.ccache
+          key: ccache-${{ matrix.arch }}-${{ github.run_id }}-3
       - name: Install into /stage
         run: Tools/nextbsd/build-webkit.sh install /stage
       # Raw tar of /stage rooted at /: WebKit's /System files. Splitting

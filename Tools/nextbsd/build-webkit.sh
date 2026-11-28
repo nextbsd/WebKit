@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # =============================================================================
 # Tools/nextbsd/build-webkit.sh: cross-build WebKit (WPE with the GNUstep API)
 # for NextBSD, one phase at a time
@@ -41,8 +41,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # (PKG_CONFIG_SYSROOT_DIR) rather than relying on the wrapper's rewriting of
 # -I/usr: CMake passes some include directories as `-isystem DIR`, which the
 # wrapper does not rewrite.
-# shellcheck disable=SC1091
-. "$NEXTBSD_SDK/env.sh"
+# NEXTBSD_ENV_READY: the caller set the equivalent up itself (a NextBSD
+# build host, whose own /System env.sh would refuse; Tools/nextbsd/xps-cross.sh).
+if [ -z "${NEXTBSD_ENV_READY:-}" ]; then
+    # shellcheck disable=SC1091
+    . "$NEXTBSD_SDK/env.sh"
+fi
 export PKG_CONFIG=pkgconf
 export PKG_CONFIG_SYSROOT_DIR="$NEXTBSD_SDK"
 unset CONFIG_SITE CPATH LIBRARY_PATH LD_LIBRARY_PATH
@@ -114,7 +118,7 @@ phase_build() {
     local minutes="${1:?build needs a time limit in minutes}" rc=0
     [ -f "$BUILD/build.ninja" ] || fail "$BUILD is not configured"
     note "ninja for at most $minutes minutes, $(nproc) jobs"
-    timeout --signal=INT --kill-after=120 "${minutes}m" ninja -C "$BUILD" || rc=$?
+    timeout -s INT -k 120 "${minutes}m" ninja -C "$BUILD" || rc=$?
     case $rc in
         0)   note "build complete"; touch "$BUILD/.nextbsd-complete"; return 0 ;;
         124|130) note "time limit reached; $(ninja -C "$BUILD" -n 2>/dev/null | grep -c '^\[' || true) steps left"; return 3 ;;

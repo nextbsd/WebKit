@@ -440,6 +440,11 @@ list(APPEND WebKit_LIBRARIES
     Soup3::Soup3
 )
 
+# gettext (glib/gi18n.h) is in libc on Linux, and in libintl on FreeBSD and
+# NextBSD; Intl_LIBRARIES is empty where libc has it.
+find_package(Intl REQUIRED)
+list(APPEND WebKit_LIBRARIES ${Intl_LIBRARIES})
+
 if (ENABLE_WPE_LEGACY_API)
     list(APPEND WebKit_LIBRARIES WPE::libwpe)
 endif ()

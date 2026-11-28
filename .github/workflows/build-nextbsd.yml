@@ -1,0 +1,176 @@
+name: Build WebKit for NextBSD (WPE + GNUstep)
+
+# Cross-builds WebKit (WPE with the GNUstep API, this branch) for NextBSD amd64
+# and arm64 on x86_64 runners, inside the per-arch nextbsd-toolchain
+# container, against nextbsd-gnustep's GNUstep SDK with nextbsd-webkit-support
+# staged into it (Tools/nextbsd/). E52, nextbsd/nextbsd#740.
+#
+# Manual runs only: a build takes hours, so nothing starts it automatically.
+# A full build is longer than a GitHub-hosted job may run (6 hours), so each
+# arch builds in up to three jobs of about five hours of ninja; each job hands
+# its build directory to the next, which carries on. The third job installs
+# WebKit, and a run from the gnustep branch publishes
+# nextbsd-webkit-<arch>.tar.gz to the `continuous` release. Packaging
+# (nextbsd-pkg) is run by hand.
+
+on:
+  workflow_dispatch:
+  # TEMPORARY, development branch only: removed before this goes to gnustep.
+  push:
+    branches: [nextbsd-ci]
+
+env:
+  # The WebKit checkout and the build directory have the same paths in every
+  # job, so the carried build directory's absolute paths stay valid.
+  BUILD: /__w/build
+  SDK_ROOT: /__w/sdk
+
+jobs:
+  part1:
+    name: webkit ${{ matrix.arch }} (1 of 3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy: &strategy
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    container: &container
+      image: ghcr.io/nextbsd/nextbsd-toolchain:${{ matrix.arch }}-latest
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          # Everything but the tests, benchmarks and websites.
+          sparse-checkout: |
+            /*
+            !/LayoutTests/
+            !/JSTests/
+            !/PerformanceTests/
+            !/ManualTests/
+            !/Websites/
+            !/WebDriverTests/
+            !/TestExpectations/
+      - &prepare
+        name: Prepare the build host and inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          T: ${{ matrix.arch }}
+        run: |
+          set -e
+          # WebKit's generators: Perl (with its full library), Ruby (JSC's
+          # offline assembler), unifdef, the build host's GLib resource
+          # compiler; zstd for the carried build directory.
+          apt-get update
+          apt-get install -y --no-install-recommends perl ruby unifdef libglib2.0-dev-bin zstd
+          # Same time on every source file in every job: see stage-inputs.sh.
+          find . -path ./.git -prune -o -exec touch -h -d 2001-01-01T00:00:00Z {} +
+          mkdir -p "$SDK_ROOT"
+          sdk=$(OUT="$SDK_ROOT" Tools/nextbsd/stage-inputs.sh)
+          echo "NEXTBSD_SDK=$sdk" >> "$GITHUB_ENV"
+          echo "SRC=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "T=$T" >> "$GITHUB_ENV"
+      - name: Check the build environment
+        run: Tools/nextbsd/build-webkit.sh setup
+      - name: Configure
+        run: Tools/nextbsd/build-webkit.sh configure
+      - &build
+        name: Build
+        run: |
+          rc=0
+          Tools/nextbsd/build-webkit.sh build 300 || rc=$?
+          [ $rc = 0 ] || [ $rc = 3 ]
+      - &pack
+        name: Pack the build directory
+        run: tar -C "$(dirname "$BUILD")" -cf - "$(basename "$BUILD")" | zstd -T0 -3 -q -o /tmp/build.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.arch }}-1
+          path: /tmp/build.tar.zst
+          retention-days: 2
+          compression-level: 0
+
+  part2:
+    name: webkit ${{ matrix.arch }} (2 of 3)
+    needs: part1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy: *strategy
+    container: *container
+    steps:
+      - *checkout
+      - *prepare
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-${{ matrix.arch }}-1
+          path: /tmp
+      - &unpack
+        name: Unpack the build directory
+        run: zstd -d -q -c /tmp/build.tar.zst | tar -C "$(dirname "$BUILD")" -xf - && rm /tmp/build.tar.zst
+      - *build
+      - *pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.arch }}-2
+          path: /tmp/build.tar.zst
+          retention-days: 2
+          compression-level: 0
+
+  part3:
+    name: webkit ${{ matrix.arch }} (3 of 3)
+    needs: part2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy: *strategy
+    container: *container
+    steps:
+      - *checkout
+      - *prepare
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-${{ matrix.arch }}-2
+          path: /tmp
+      - *unpack
+      - name: Build (must finish)
+        run: Tools/nextbsd/build-webkit.sh build 310
+      - name: Install into /stage
+        run: Tools/nextbsd/build-webkit.sh install /stage
+      # Raw tar of /stage rooted at /: WebKit's /System files. Splitting
+      # runtime from development files is nextbsd-pkg's job.
+      - name: Pack WebKit
+        run: |
+          tar -C /stage -czf "/tmp/nextbsd-webkit-${{ matrix.arch }}.tar.gz" .
+          tar -tzvf "/tmp/nextbsd-webkit-${{ matrix.arch }}.tar.gz" | grep -v '/$' | head -200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextbsd-webkit-${{ matrix.arch }}
+          path: /tmp/nextbsd-webkit-${{ matrix.arch }}.tar.gz
+
+  publish:
+    needs: part3
+    # Runs from the gnustep branch only.
+    if: github.ref == 'refs/heads/gnustep'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nextbsd-webkit-*
+          path: artifacts
+      - name: Gather artifacts
+        run: |
+          mkdir -p out
+          find artifacts -name 'nextbsd-webkit-*.tar.gz' -exec cp {} out/ \;
+          ls -la out/
+      - name: Publish to continuous release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: continuous
+          target_commitish: gnustep
+          name: Continuous WebKit (WPE + GNUstep) build for NextBSD
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: out/*.tar.gz

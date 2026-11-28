@@ -478,9 +478,17 @@ bool Connection::sendOutputMessage(UnixMessage&& outputMessage)
         outputVector[outputVectorLength++] = { reinterpret_cast<void*>(outputMessage.body().data()), outputMessage.bodySize() };
 
     auto* controlMessagePtr = controlMessage.get();
+    // FreeBSD (since its unix(4) rewrite) ends a SOCK_SEQPACKET record only where
+    // the sender passes MSG_EOR; without it, consecutive messages arrive in one
+    // read and all but the first are lost. Linux makes every send a record.
+#if OS(FREEBSD)
+    constexpr int sendFlags = MSG_EOR;
+#else
+    constexpr int sendFlags = 0;
+#endif
     GUniqueOutPtr<GError> error;
     auto bytesWritten = g_socket_send_message(m_socket.get(), nullptr, outputVector, outputVectorLength,
-        controlMessagePtr ? &controlMessagePtr : nullptr, controlMessagePtr ? 1 : 0, 0, m_cancellable.get(), &error.outPtr());
+        controlMessagePtr ? &controlMessagePtr : nullptr, controlMessagePtr ? 1 : 0, sendFlags, m_cancellable.get(), &error.outPtr());
     if (controlMessage) {
         // File descriptors are owned by UnixMessage, so steal them from the control message to avoid a double close.
         g_free(g_unix_fd_message_steal_fds(G_UNIX_FD_MESSAGE(controlMessage.get()), nullptr));

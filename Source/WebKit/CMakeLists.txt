@@ -1636,6 +1636,9 @@ WEBKIT_DEFINE_SUBTARGET_WITH_PREFIX(WebKit WebKitShared
     PREFIX WebKitSharedPrefix.h
     PREFIX_LANGUAGES CXX OBJCXX
     DIRS DerivedSources)
+if (TARGET WebKitDirectoryInputStreamData AND TARGET WebKitNetworkProcess)
+    add_dependencies(WebKitNetworkProcess WebKitDirectoryInputStreamData)
+endif ()
 
 WEBKIT_FRAMEWORK(WebKit)
 if (USE_APPLE_INTERNAL_SDK)

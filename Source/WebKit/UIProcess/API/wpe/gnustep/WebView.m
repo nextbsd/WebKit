@@ -132,6 +132,7 @@ static void setUpPersistentCookieStorage(void)
 - (void)_loadChanged:(int)event;
 - (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
 - (void)_titleChanged;
+- (void)_locationChangedWithinPage;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -166,6 +167,16 @@ static void onLoadFailed(WebKitWebView *v, WebKitLoadEvent e, const char *uri,
     else if (g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
         code = NSURLErrorCancelled;
     [(WebView *)data _loadFailed:uri message:(err ? err->message : "unknown error") code:code];
+}
+
+/* The address changed. During a load, the load's own callbacks report
+ * it; otherwise the page changed it in place (pushState, a fragment). */
+static void onURIChanged(GObject *o, GParamSpec *p, gpointer data)
+{
+    (void)p;
+    if (webkit_web_view_is_loading(WEBKIT_WEB_VIEW(o)))
+        return;
+    [(WebView *)data _locationChangedWithinPage];
 }
 
 static void onTitleChanged(GObject *o, GParamSpec *p, gpointer data)
@@ -411,6 +422,8 @@ static void watchDownloads(void)
                      G_CALLBACK(onLoadFailed), self);
     g_signal_connect(IMPL->webView, "notify::title",
                      G_CALLBACK(onTitleChanged), self);
+    g_signal_connect(IMPL->webView, "notify::uri",
+                     G_CALLBACK(onURIChanged), self);
     g_signal_connect(IMPL->webView, "notify::estimated-load-progress",
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
@@ -533,6 +546,13 @@ static void watchDownloads(void)
                                            code:code userInfo:info];
         [d webView:self didFailLoadWithError:err forFrame:[self mainFrame]];
     }
+}
+
+- (void)_locationChangedWithinPage
+{
+    id d = IMPL->frameLoadDelegate;
+    if ([d respondsToSelector:@selector(webView:didChangeLocationWithinPageForFrame:)])
+        [d webView:self didChangeLocationWithinPageForFrame:[self mainFrame]];
 }
 
 - (void)_titleChanged
@@ -1115,6 +1135,10 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
         "default-monospace-font-size", (guint32)[p defaultFixedFontSize],
         "minimum-font-size", (guint32)[p minimumFontSize],
         NULL);
+    /* For debugging pages: with WEBKIT_CONSOLE_STDOUT set, their console
+     * messages (errors included) are printed on the application's stdout. */
+    if (getenv("WEBKIT_CONSOLE_STDOUT"))
+        g_object_set(settings, "enable-write-console-messages-to-stdout", TRUE, NULL);
 }
 
 /* ---- History ---- */

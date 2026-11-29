@@ -721,6 +721,13 @@ if (ENABLE_WPE_GNUSTEP_API)
         DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
         COMPONENT "Development"
     )
+    # Applications import <WebKit/WebKit.h>, as on macOS: the umbrella
+    # header under that name too.
+    install(FILES ${WPE_GNUSTEP_API_DIR}/WebKitGNUstep.h
+        DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
+        RENAME WebKit.h
+        COMPONENT "Development"
+    )
     install(FILES ${WPE_GNUSTEP_API_DIR}/GSWebDataSource.h
         DESTINATION "${WPE_GNUSTEP_FRAMEWORK_VERSION_DIR}/Headers"
         RENAME WebDataSource.h

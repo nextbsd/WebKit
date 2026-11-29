@@ -30,6 +30,10 @@ enum {
 - (void)webView:(WebView *)sender didFailLoadWithError:(NSError *)error forFrame:(id)frame;
 - (void)webView:(WebView *)sender didReceiveTitle:(NSString *)title forFrame:(id)frame;
 - (void)webView:(WebView *)sender didChangeProgress:(double)progress;
+/* The page changed its address without loading a new one: a fragment link,
+ * or history.pushState/replaceState, as single-page sites such as GitHub
+ * navigate. mainFrameURL is the new address. */
+- (void)webView:(WebView *)sender didChangeLocationWithinPageForFrame:(id)frame;
 @end
 
 /* Sent when the page asks for a new window (window.open, target=_blank).

@@ -2517,6 +2517,10 @@ else ()
     list(APPEND webrtc_SOURCES
         Source/third_party/boringssl/src/crypto/cpu_aarch64_linux.cc
         Source/third_party/boringssl/src/crypto/cpu_arm_linux.cc
+        # FreeBSD: OPENSSL_cpuid_setup() from the ID registers, which the
+        # kernel lets user space read. Both compile to nothing elsewhere.
+        Source/third_party/boringssl/src/crypto/cpu_aarch64_sysreg.cc
+        Source/third_party/boringssl/src/crypto/cpu_arm_freebsd.cc
         Source/third_party/boringssl/src/crypto/poly1305/poly1305_arm.cc
 
         Source/third_party/libyuv/source/compare.cc

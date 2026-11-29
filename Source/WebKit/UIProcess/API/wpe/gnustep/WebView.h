@@ -7,9 +7,20 @@
 @class WebFrame;
 @class WebPreferences;
 @class WebBackForwardList;
+@class WebDownload;
 
 extern NSString * const WebViewProgressStartedNotification;
 extern NSString * const WebViewProgressFinishedNotification;
+
+/* Load errors. didFailLoadWithError: gets WebKitErrorDomain errors with
+ * these codes (as in Apple's WebKit), NSURLErrorDomain's NSURLErrorCancelled
+ * for a load that was stopped, and -1 for any other failure. A load
+ * interrupted by a policy change became something else, usually a download:
+ * nothing failed, so applications show no error for it. */
+extern NSString * const WebKitErrorDomain;
+enum {
+    WebKitErrorFrameLoadInterruptedByPolicyChange = 102
+};
 
 @protocol WebFrameLoadDelegate <NSObject>
 @optional
@@ -27,6 +38,21 @@ extern NSString * const WebViewProgressFinishedNotification;
 @optional
 - (WebView *)webView:(WebView *)sender createWebViewWithRequest:(NSURLRequest *)request;
 - (void)webViewShow:(WebView *)sender;
+@end
+
+/* Downloads: a link or page that leads to a file WebKit does not display
+ * itself (an attachment, a disk image, an archive) is downloaded instead.
+ * Without a delegate it goes into the user's Downloads folder, under the name
+ * the server suggests, numbered if that name is taken. */
+@protocol WebDownloadDelegate <NSObject>
+@optional
+/* Where to save it; nil for the Downloads folder. */
+- (NSString *)webView:(WebView *)sender destinationForDownload:(WebDownload *)download
+    suggestedFilename:(NSString *)filename;
+- (void)webView:(WebView *)sender downloadDidBegin:(WebDownload *)download;
+- (void)webView:(WebView *)sender downloadDidChangeProgress:(WebDownload *)download;
+- (void)webView:(WebView *)sender downloadDidFinish:(WebDownload *)download;
+- (void)webView:(WebView *)sender download:(WebDownload *)download didFailWithError:(NSError *)error;
 @end
 
 @interface WebView : NSView
@@ -101,5 +127,7 @@ extern NSString * const WebViewProgressFinishedNotification;
 - (id)frameLoadDelegate;
 - (void)setUIDelegate:(id)delegate;          /* WebUIDelegate */
 - (id)uiDelegate;
+- (void)setDownloadDelegate:(id)delegate;    /* WebDownloadDelegate */
+- (id)downloadDelegate;
 
 @end

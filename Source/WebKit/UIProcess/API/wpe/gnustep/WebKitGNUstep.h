@@ -28,6 +28,7 @@
 
 #import <WebKit/WebBackForwardList.h>
 #import <WebKit/WebDataSource.h>
+#import <WebKit/WebDownload.h>
 #import <WebKit/WebFrame.h>
 #import <WebKit/WebPreferences.h>
 #import <WebKit/WebView.h>

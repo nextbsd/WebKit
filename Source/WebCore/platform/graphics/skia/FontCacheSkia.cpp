@@ -189,6 +189,16 @@ Ref<Font> FontCache::lastResortFallbackFont(const FontDescription& fontDescripti
     // Passing nullptr as family name makes Skia use a weak match.
     auto typeface = fontManager().matchFamilyStyle(nullptr, skiaFontStyle(fontDescription));
     if (!typeface) {
+        // Skia's fontconfig font manager still wants the font it finds to be
+        // one of the families fontconfig bound strongly, so with no font
+        // configured for the generic families (only "Inter" installed, say)
+        // both lookups above fail. Matching by character has no such check:
+        // any installed font with Latin letters beats the empty font below,
+        // whose zero ascent and descent give text no height, so links drawn
+        // with it can't be hit or clicked.
+        typeface = fontManager().matchFamilyStyleCharacter(nullptr, skiaFontStyle(fontDescription), nullptr, 0, 'A');
+    }
+    if (!typeface) {
         // LastResort is guaranteed to be non-null, so fallback to empty font with not glyphs.
         typeface = SkTypeface::MakeEmpty();
     }

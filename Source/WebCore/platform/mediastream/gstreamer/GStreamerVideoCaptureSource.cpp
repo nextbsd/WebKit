@@ -114,6 +114,16 @@ CaptureSourceOrError GStreamerVideoCaptureSource::createPipewireSource(const Pip
     return CaptureSourceOrError(WTF::move(source));
 }
 
+CaptureSourceOrError GStreamerVideoCaptureSource::createDisplaySource(GStreamerCaptureDevice&& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
+{
+    auto source = adoptRef(*new GStreamerVideoCaptureSource(WTF::move(device), WTF::move(hashSalts)));
+    if (constraints) {
+        if (auto result = source->applyConstraints(*constraints))
+            return CaptureSourceOrError(CaptureSourceError { result->invalidConstraint });
+    }
+    return CaptureSourceOrError(WTF::move(source));
+}
+
 VideoCaptureFactory& GStreamerVideoCaptureSource::factory()
 {
     static NeverDestroyed<GStreamerVideoCaptureSourceFactory> factory;
@@ -144,6 +154,7 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
     , m_deviceType(CaptureDevice::DeviceType::Camera)
 {
     initializeVideoCaptureSourceDebugCategory();
+    m_deviceType = m_capturer->deviceType();
     m_capturer->addObserver(*this);
 
     auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();

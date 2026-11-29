@@ -54,9 +54,14 @@ if (NOT APPLE)
         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
     endif ()
 
-    find_package(AlsaLib)
-    if (NOT ALSALIB_FOUND)
-        message(FATAL_ERROR "alsa-lib is needed for USE_LIBWEBRTC.")
+    # ALSA is Linux-only; the BSDs, NextBSD among them, have none. WebKit
+    # gives libwebrtc its audio through GStreamer, so the ALSA audio device
+    # module is not needed there.
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(AlsaLib)
+        if (NOT ALSALIB_FOUND)
+            message(FATAL_ERROR "alsa-lib is needed for USE_LIBWEBRTC.")
+        endif ()
     endif ()
 
     find_package(LibOpus 1.1)
@@ -2525,11 +2530,15 @@ else ()
         Source/third_party/libyuv/source/scale_neon.cc
         Source/third_party/libyuv/source/scale_neon64.cc
 
-        Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
-        Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
     )
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND webrtc_SOURCES
+            Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
+            Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
+        )
+    endif ()
 
     find_package(LibPulse)
     if (NOT LIBPULSE_FOUND)
@@ -2715,11 +2724,14 @@ else ()
         SCTP_PROCESS_LEVEL_LOCKS
         SCTP_SIMPLE_ALLOCATOR
         SCTP_USE_OPENSSL_SHA1
-        WEBRTC_ENABLE_LINUX_ALSA
         WEBRTC_LINUX
         __Userspace__
-        __Userspace_os_Linux
     )
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(webrtc PRIVATE WEBRTC_ENABLE_LINUX_ALSA __Userspace_os_Linux)
+    else ()
+        target_compile_definitions(webrtc PRIVATE WEBRTC_BSD __Userspace_os_FreeBSD)
+    endif ()
 endif ()
 
 if (WTF_CPU_ARM)
@@ -2788,6 +2800,12 @@ if (APPLE)
         target_link_libraries(webrtc aom dav1d)
     endif ()
 else ()
+    # The bundled libvpx (the vpx target, linked in through its objects)
+    # is what WebRTCPrefix.h and the VP8/VP9 codecs include, here as on
+    # Apple's platforms.
+    list(APPEND webrtc_INCLUDE_DIRECTORIES PRIVATE
+        Source/third_party/libvpx/source/libvpx
+    )
     target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
 endif ()

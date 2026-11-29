@@ -36,6 +36,9 @@ class GStreamerVideoCaptureSource final : public RealtimeVideoCaptureSource, GSt
 public:
     static CaptureSourceOrError create(String&& deviceID, MediaDeviceHashSalts&&, const MediaConstraints*);
     static CaptureSourceOrError createPipewireSource(const PipeWireCaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
+    // A screen or window from a GstDevice that isn't PipeWire's (on NextBSD,
+    // the window server's, from the wsdisplay plugin's device provider).
+    static CaptureSourceOrError createDisplaySource(GStreamerCaptureDevice&&, MediaDeviceHashSalts&&, const MediaConstraints*);
 
     WEBCORE_EXPORT static VideoCaptureFactory& factory();
 

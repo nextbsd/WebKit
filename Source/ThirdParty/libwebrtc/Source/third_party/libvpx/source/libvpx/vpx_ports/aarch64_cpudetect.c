@@ -122,9 +122,20 @@ static int arm_get_cpu_caps(void) {
   return flags;
 }
 
-#elif defined(__linux__)  // end defined(VPX_USE_ANDROID_CPU_FEATURES)
+#elif defined(__linux__) || defined(__FreeBSD__)  // end defined(VPX_USE_ANDROID_CPU_FEATURES)
 
 #include <sys/auxv.h>
+
+#if defined(__FreeBSD__)
+// WEBRTC_WEBKIT_BUILD change: FreeBSD (and NextBSD) has elf_aux_info()
+// instead of getauxval(), with the same AT_HWCAP/AT_HWCAP2 bits on arm64.
+static unsigned long vpx_getauxval(int type) {
+  unsigned long value = 0;
+  if (elf_aux_info(type, &value, sizeof(value)) != 0) return 0;
+  return value;
+}
+#define getauxval vpx_getauxval
+#endif  // defined(__FreeBSD__)
 
 // Define hwcap values ourselves: building with an old auxv header where these
 // hwcap values are not defined should not prevent features from being enabled.

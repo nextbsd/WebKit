@@ -2813,6 +2813,12 @@ endif ()
 target_include_directories(webrtc ${webrtc_INCLUDE_DIRECTORIES})
 WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCPrefix.h PREFIX_LANGUAGES CXX)
 WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCObjCPrefix.h PREFIX_LANGUAGES OBJCXX)
+# FreeBSD on AArch64: va_start and va_copy reject va_list in sources built
+# with this precompiled header (AArch64's implicit std::__va_list comes back
+# from the PCH as a different type), so build libwebrtc without it there.
+if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    set_target_properties(webrtc PROPERTIES DISABLE_PRECOMPILE_HEADERS ON)
+endif ()
 
 if (APPLE)
     # ObjC categories whose object files export no external symbols. If these

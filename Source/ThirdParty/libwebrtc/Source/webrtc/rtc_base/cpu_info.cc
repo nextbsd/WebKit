@@ -36,7 +36,7 @@
 #if defined(WEBRTC_ARCH_X86_FAMILY) && defined(_MSC_VER)
 #include <intrin.h>
 #endif
-#if defined(WEBRTC_ARCH_ARM_FAMILY) && defined(WEBRTC_LINUX)
+#if defined(WEBRTC_ARCH_ARM_FAMILY) && defined(WEBRTC_LINUX) && !defined(WEBRTC_BSD)
 #include <asm/hwcap.h>
 #include <sys/auxv.h>
 #endif
@@ -180,6 +180,10 @@ bool Supports(ISA instruction_set_architecture) {
   if (instruction_set_architecture == ISA::kNeon) {
 #if defined(WEBRTC_ANDROID)
     return 0 != (android_getCpuFeatures() & ANDROID_CPU_ARM_FEATURE_NEON);
+#elif defined(WEBRTC_BSD) && defined(__aarch64__)
+    // WEBRTC_WEBKIT_BUILD change: Neon (ASIMD) is mandatory on AArch64, and
+    // the BSDs have no <asm/hwcap.h>.
+    return true;
 #elif defined(WEBRTC_LINUX)
     uint64_t hwcap = 0;
     hwcap = getauxval(AT_HWCAP);

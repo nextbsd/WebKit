@@ -67,6 +67,13 @@ void GStreamerVideoCapturer::handleSample(GRefPtr<GstSample>&& sample)
 
     auto rotationFromMeta = webkitGstBufferGetVideoRotation(buffer);
     auto size = this->size();
+    // A display capture's size is never set (resizing it is disabled), and
+    // VideoFrameGStreamer::create takes the size it's given: the frame size
+    // is then the sample's own.
+    if (size.isEmpty()) {
+        if (auto resolution = getVideoResolutionFromCaps(gst_sample_get_caps(sample.get())))
+            size = IntSize(static_cast<int>(resolution->width()), static_cast<int>(resolution->height()));
+    }
     VideoFrameGStreamer::CreateOptions options(WTF::move(size));
     options.presentationTime = presentationTime;
     options.rotation = rotationFromMeta.first;

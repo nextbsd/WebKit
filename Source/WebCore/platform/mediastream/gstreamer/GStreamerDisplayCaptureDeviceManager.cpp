@@ -57,8 +57,30 @@ void GStreamerDisplayCaptureDeviceManager::computeCaptureDevices(CompletionHandl
     callback();
 }
 
+// NextBSD's window server shares the screen itself (and asks the user):
+// the wsdisplay GStreamer plugin offers it as a device. Where that plugin is
+// installed, it's used instead of the desktop portal and PipeWire.
+static GRefPtr<GstDevice> windowServerScreenDevice()
+{
+    GstDeviceProvider* provider = gst_device_provider_factory_get_by_name("wsdisplaydeviceprovider");
+    if (!provider)
+        return nullptr;
+    GList* devices = gst_device_provider_get_devices(provider);
+    GRefPtr<GstDevice> device;
+    if (devices)
+        device = GST_DEVICE(devices->data);
+    g_list_free_full(devices, gst_object_unref);
+    gst_object_unref(provider);
+    return device;
+}
+
 CaptureSourceOrError GStreamerDisplayCaptureDeviceManager::createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
 {
+    if (auto screen = windowServerScreenDevice()) {
+        GStreamerCaptureDevice captureDevice(WTF::move(screen), device.persistentId(), device.type(), device.label(), device.groupId());
+        return GStreamerVideoCaptureSource::createDisplaySource(WTF::move(captureDevice), WTF::move(hashSalts), constraints);
+    }
+
     const auto it = m_sessions.find(device.persistentId());
     if (it != m_sessions.end()) {
         auto& node = it->value;
@@ -153,6 +175,9 @@ void GStreamerDisplayCaptureDeviceManager::stopSource(const String& persistentID
         return;
 
     auto session = m_sessions.take(persistentID);
+    // A source that didn't come from the portal has no session.
+    if (!session)
+        return;
     m_portal->closeSession(session->path);
 }
 

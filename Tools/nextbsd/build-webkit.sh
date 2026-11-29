@@ -74,8 +74,10 @@ phase_configure() {
     # As hand-build/webkit-configure.sh on the XPS:
     #  - ICU is userland's single libicucore with unversioned symbols
     #    (U_DISABLE_RENAMING), headers in /usr/include/icucore;
-    #  - WebRTC and media stream off (their audio is ALSA), Wayland, DRM and
-    #    GBM platforms off (the GNUstep view uses the headless platform);
+    #  - WebRTC and media stream on, with the in-tree libwebrtc (its ALSA
+    #    audio device is Linux-only; libevent and Opus come from
+    #    nextbsd-webkit-support); Wayland, DRM and GBM platforms off (the
+    #    GNUstep view uses the headless platform);
     #  - the system allocator (bmalloc/libpas aren't ported to FreeBSD here);
     #  - installed under /System like the rest of GNUstep.
     cmake -S "$SRC" -B "$BUILD" -G Ninja \
@@ -91,7 +93,7 @@ phase_configure() {
         -DUSE_GBM=OFF -DUSE_LIBDRM=ON \
         -DENABLE_WEBDRIVER=OFF \
         -DUSE_GSTREAMER=ON -DENABLE_VIDEO=ON -DENABLE_WEB_AUDIO=ON \
-        -DENABLE_MEDIA_SOURCE=ON -DENABLE_MEDIA_STREAM=OFF -DENABLE_WEB_RTC=OFF \
+        -DENABLE_MEDIA_SOURCE=ON -DENABLE_MEDIA_STREAM=ON -DENABLE_WEB_RTC=ON \
         -DENABLE_MEDIA_RECORDER=OFF -DENABLE_WEB_CODECS=OFF \
         -DENABLE_SPEECH_SYNTHESIS=OFF \
         -DUSE_AVIF=OFF -DUSE_JPEGXL=OFF -DUSE_WOFF2=OFF -DUSE_LCMS=OFF \

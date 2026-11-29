@@ -42,6 +42,12 @@ enum {
 @optional
 - (WebView *)webView:(WebView *)sender createWebViewWithRequest:(NSURLRequest *)request;
 - (void)webViewShow:(WebView *)sender;
+/* A page asks for the camera and/or microphone (getUserMedia). Return YES
+ * to let it have them; without this method the answer is no. Sharing the
+ * screen (getDisplayMedia) isn't asked here: the window server asks the
+ * user itself, with its own prompt, before anything is captured. */
+- (BOOL)webView:(WebView *)sender shouldAllowMediaCaptureFromOrigin:(NSString *)origin
+          audio:(BOOL)audio video:(BOOL)video;
 @end
 
 /* Downloads: a link or page that leads to a file WebKit does not display

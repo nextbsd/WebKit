@@ -11,7 +11,10 @@
 #include "rtc_base/platform_thread_types.h"
 
 // IWYU pragma: begin_keep
-#if defined(WEBRTC_LINUX)
+#if defined(WEBRTC_BSD)
+#include <pthread.h>
+#include <pthread_np.h>
+#elif defined(WEBRTC_LINUX)
 #include <linux/prctl.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -50,6 +53,8 @@ PlatformThreadId CurrentThreadId() {
   return gettid();
 #elif defined(WEBRTC_FUCHSIA)
   return zx_thread_self();
+#elif defined(WEBRTC_BSD)
+  return pthread_getthreadid_np();
 #elif defined(WEBRTC_LINUX)
   return syscall(__NR_gettid);
 #elif defined(__EMSCRIPTEN__)
@@ -118,6 +123,8 @@ void SetCurrentThreadName(const char* name) {
   } __except (EXCEPTION_EXECUTE_HANDLER) {  // NOLINT
   }
 #pragma warning(pop)
+#elif defined(WEBRTC_BSD)
+  pthread_set_name_np(pthread_self(), name);
 #elif defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID)
   prctl(PR_SET_NAME, reinterpret_cast<unsigned long>(name));  // NOLINT
 #elif defined(WEBRTC_MAC) || defined(WEBRTC_IOS)

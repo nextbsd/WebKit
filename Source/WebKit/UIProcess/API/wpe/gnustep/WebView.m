@@ -133,6 +133,7 @@ static void setUpPersistentCookieStorage(void)
 - (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
 - (void)_titleChanged;
 - (void)_locationChangedWithinPage;
+- (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video;
 - (void)_progressChanged;
 - (void)_downloadStarted:(WebDownload *)download;
 - (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
@@ -171,6 +172,29 @@ static void onLoadFailed(WebKitWebView *v, WebKitLoadEvent e, const char *uri,
 
 /* The address changed. During a load, the load's own callbacks report
  * it; otherwise the page changed it in place (pushState, a fragment). */
+/* Camera, microphone and screen requests (getUserMedia, getDisplayMedia).
+ * Others (location, notifications, ...) are left to WebKit's default. */
+static gboolean onPermissionRequest(WebKitWebView *v, WebKitPermissionRequest *request, gpointer data)
+{
+    if (!WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request))
+        return FALSE;
+    WebKitUserMediaPermissionRequest *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+    if (webkit_user_media_permission_is_for_display_device(media)) {
+        /* The window server asks the user before a single frame. */
+        webkit_permission_request_allow(request);
+        return TRUE;
+    }
+    const char *uri = webkit_web_view_get_uri(v);
+    BOOL allow = [(WebView *)data _allowMediaCaptureFromURI:uri
+        audio:webkit_user_media_permission_is_for_audio_device(media)
+        video:webkit_user_media_permission_is_for_video_device(media)];
+    if (allow)
+        webkit_permission_request_allow(request);
+    else
+        webkit_permission_request_deny(request);
+    return TRUE;
+}
+
 static void onURIChanged(GObject *o, GParamSpec *p, gpointer data)
 {
     (void)p;
@@ -424,6 +448,8 @@ static void watchDownloads(void)
                      G_CALLBACK(onTitleChanged), self);
     g_signal_connect(IMPL->webView, "notify::uri",
                      G_CALLBACK(onURIChanged), self);
+    g_signal_connect(IMPL->webView, "permission-request",
+                     G_CALLBACK(onPermissionRequest), self);
     g_signal_connect(IMPL->webView, "notify::estimated-load-progress",
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
@@ -546,6 +572,20 @@ static void watchDownloads(void)
                                            code:code userInfo:info];
         [d webView:self didFailLoadWithError:err forFrame:[self mainFrame]];
     }
+}
+
+- (BOOL)_allowMediaCaptureFromURI:(const char *)uri audio:(BOOL)audio video:(BOOL)video
+{
+    id d = IMPL->uiDelegate;
+    if (![d respondsToSelector:@selector(webView:shouldAllowMediaCaptureFromOrigin:audio:video:)])
+        return NO;
+    NSString *origin = @"";
+    if (uri) {
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:uri]];
+        origin = [url host] ? [NSString stringWithFormat:@"%@://%@", [url scheme], [url host]]
+                            : [NSString stringWithUTF8String:uri];
+    }
+    return [d webView:self shouldAllowMediaCaptureFromOrigin:origin audio:audio video:video];
 }
 
 - (void)_locationChangedWithinPage

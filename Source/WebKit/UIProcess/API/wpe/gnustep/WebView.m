@@ -3,6 +3,7 @@
 #import "GSWebFrameInternal.h"
 #import "GSWebBackForwardListInternal.h"
 #import "GSWebPreferences.h"
+#import "GSWebDownloadInternal.h"
 
 #include <wpe/webkit.h>
 #include <wpe/wpe-platform.h>
@@ -11,6 +12,7 @@
 
 NSString * const WebViewProgressStartedNotification  = @"WebViewProgressStartedNotification";
 NSString * const WebViewProgressFinishedNotification = @"WebViewProgressFinishedNotification";
+NSString * const WebKitErrorDomain = @"WebKitErrorDomain";
 
 typedef struct GSWebViewImpl {
     WPEDisplay      *display;
@@ -24,6 +26,8 @@ typedef struct GSWebViewImpl {
     WebPreferences  *preferences;
     NSString        *groupName;
     id               uiDelegate;          /* unretained, per AppKit convention */
+    id               downloadDelegate;    /* unretained, per AppKit convention */
+    NSMutableArray  *downloads;           /* the ones still running */
     WPEClipboard    *clipboard;           /* owned by the display */
     gint64           lastWPEClipboardCount;
     NSInteger        lastPasteboardCount;
@@ -126,9 +130,14 @@ static void setUpPersistentCookieStorage(void)
 - (WebView *)_createWebViewWithURI:(const char *)uri;
 - (void)_bufferRendered:(void *)bufferPtr;
 - (void)_loadChanged:(int)event;
-- (void)_loadFailed:(const char *)uri message:(const char *)msg;
+- (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
 - (void)_titleChanged;
 - (void)_progressChanged;
+- (void)_downloadStarted:(WebDownload *)download;
+- (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name;
+- (void)_downloadProgressed:(WebDownload *)download;
+- (void)_downloadFinished:(WebDownload *)download;
+- (void)_download:(WebDownload *)download failedWithError:(NSError *)error;
 @end
 
 /* ---- GObject callbacks ------------------------------------------------- */
@@ -149,7 +158,14 @@ static void onLoadFailed(WebKitWebView *v, WebKitLoadEvent e, const char *uri,
                          GError *err, gpointer data)
 {
     (void)v; (void)e;
-    [(WebView *)data _loadFailed:uri message:(err ? err->message : "unknown error")];
+    /* The codes of Apple's WebKit, so applications can tell a load that
+     * became a download, or was stopped, from one that failed. */
+    NSInteger code = -1;
+    if (g_error_matches(err, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE))
+        code = WebKitErrorFrameLoadInterruptedByPolicyChange;
+    else if (g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
+        code = NSURLErrorCancelled;
+    [(WebView *)data _loadFailed:uri message:(err ? err->message : "unknown error") code:code];
 }
 
 static void onTitleChanged(GObject *o, GParamSpec *p, gpointer data)
@@ -174,6 +190,162 @@ static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
 {
     (void)o; (void)p;
     [(WebView *)data _progressChanged];
+}
+
+/* A response WebKit cannot display (a disk image, an archive) is downloaded,
+ * not dropped. WebKit's own default downloads attachments but ignores the
+ * rest. */
+static gboolean onDecidePolicy(WebKitWebView *v, WebKitPolicyDecision *decision,
+                               WebKitPolicyDecisionType type, gpointer data)
+{
+    (void)v; (void)data;
+    if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
+        return FALSE;
+    WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+    if (webkit_response_policy_decision_is_mime_type_supported(response))
+        return FALSE;
+    WebKitURIResponse *r = webkit_response_policy_decision_get_response(response);
+    if (r && webkit_uri_response_get_status_code(r) == 204)
+        return FALSE;
+    webkit_policy_decision_download(decision);
+    return TRUE;
+}
+
+/* ---- Downloads ---------------------------------------------------------
+ * Downloads belong to the network session, which every view shares, so one
+ * handler sees them all and hands each to the view that started it (found
+ * through the "gs-webview" pointer each view leaves on its WebKitWebView).
+ * WPE's 2.0 API has no default destination: without one a download fails,
+ * so a view always chooses one, the delegate's or the Downloads folder.
+ */
+static void releaseObject(gpointer object)
+{
+    [(id)object release];
+}
+
+static WebView *viewForDownload(WebKitDownload *download)
+{
+    WebKitWebView *v = webkit_download_get_web_view(download);
+    return v ? (WebView *)g_object_get_data(G_OBJECT(v), "gs-webview") : nil;
+}
+
+static WebDownload *wrapperForDownload(WebKitDownload *download)
+{
+    return (WebDownload *)g_object_get_data(G_OBJECT(download), "gs-download");
+}
+
+/* name, "name 2", "name 3" ... before the extension, whichever is free. */
+static NSString *uniquePath(NSString *dir, NSString *name)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *path = [dir stringByAppendingPathComponent:name];
+    NSString *base = [name stringByDeletingPathExtension];
+    NSString *ext = [name pathExtension];
+    for (int n = 2; [fm fileExistsAtPath:path] && n < 10000; n++) {
+        NSString *candidate = [NSString stringWithFormat:@"%@ %d", base, n];
+        if ([ext length])
+            candidate = [candidate stringByAppendingPathExtension:ext];
+        path = [dir stringByAppendingPathComponent:candidate];
+    }
+    return path;
+}
+
+static NSString *downloadsDirectory(void)
+{
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES);
+    NSString *dir = [dirs count] ? [dirs objectAtIndex:0]
+                                 : [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:NULL];
+    return dir;
+}
+
+static gboolean onDownloadDecideDestination(WebKitDownload *download, const char *suggested, gpointer data)
+{
+    (void)data;
+    NSString *name = suggested && *suggested ? [NSString stringWithUTF8String:suggested] : nil;
+    if (![name length])
+        name = @"Download";
+    /* Never a path from the server: only its last part. */
+    name = [[name lastPathComponent] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    if ([name hasPrefix:@"."])
+        name = [@"_" stringByAppendingString:name];
+
+    WebDownload *wrapper = wrapperForDownload(download);
+    WebView *view = viewForDownload(download);
+    NSString *path = nil;
+    [wrapper _setSuggestedFilename:name];
+    if (view && wrapper)
+        path = [view _destinationForDownload:wrapper suggestedFilename:name];
+    if (![path length])
+        path = uniquePath(downloadsDirectory(), name);
+    [wrapper _setDestinationPath:path];
+    webkit_download_set_allow_overwrite(download, FALSE);
+    webkit_download_set_destination(download, [path fileSystemRepresentation]);
+    return TRUE;
+}
+
+static void onDownloadReceivedData(WebKitDownload *download, guint64 length, gpointer data)
+{
+    (void)length; (void)data;
+    WebDownload *wrapper = wrapperForDownload(download);
+    [wrapper _updateLengths];
+    [[wrapper webView] _downloadProgressed:wrapper];
+}
+
+static void onDownloadFailed(WebKitDownload *download, GError *error, gpointer data)
+{
+    (void)data;
+    WebDownload *wrapper = wrapperForDownload(download);
+    if (!wrapper || [wrapper isFailed])
+        return;
+    [wrapper _setFailed];
+    NSString *domain = error ? [NSString stringWithUTF8String:g_quark_to_string(error->domain)]
+                             : @"WebKitDownloadError";
+    NSString *message = error && error->message ? [NSString stringWithUTF8String:error->message]
+                                                : @"The download failed.";
+    NSError *nsError = [NSError errorWithDomain:domain
+                                           code:(error ? error->code : 0)
+                                       userInfo:[NSDictionary dictionaryWithObject:message
+                                                                            forKey:NSLocalizedDescriptionKey]];
+    [[wrapper webView] _download:wrapper failedWithError:nsError];
+}
+
+/* Sent after "failed" too: only a download that didn't fail has finished. */
+static void onDownloadFinished(WebKitDownload *download, gpointer data)
+{
+    (void)data;
+    WebDownload *wrapper = wrapperForDownload(download);
+    if (!wrapper || [wrapper isFailed])
+        return;
+    [wrapper _setFinished];
+    [[wrapper webView] _downloadFinished:wrapper];
+}
+
+static void onDownloadStarted(WebKitNetworkSession *session, WebKitDownload *download, gpointer data)
+{
+    (void)session; (void)data;
+    WebView *view = viewForDownload(download);
+    WebDownload *wrapper = [[WebDownload alloc] _initWithDownload:download webView:view];
+    /* The download keeps the wrapper (one reference, released with it). */
+    g_object_set_data_full(G_OBJECT(download), "gs-download", wrapper, releaseObject);
+    g_signal_connect(download, "decide-destination", G_CALLBACK(onDownloadDecideDestination), NULL);
+    g_signal_connect(download, "received-data", G_CALLBACK(onDownloadReceivedData), NULL);
+    g_signal_connect(download, "failed", G_CALLBACK(onDownloadFailed), NULL);
+    g_signal_connect(download, "finished", G_CALLBACK(onDownloadFinished), NULL);
+    [view _downloadStarted:wrapper];
+}
+
+static void watchDownloads(void)
+{
+    static BOOL done = NO;
+    if (done)
+        return;
+    done = YES;
+    g_signal_connect(webkit_network_session_get_default(), "download-started",
+                     G_CALLBACK(onDownloadStarted), NULL);
 }
 
 @implementation WebView
@@ -243,6 +415,11 @@ static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
                      G_CALLBACK(onCreate), self);
+    g_signal_connect(IMPL->webView, "decide-policy",
+                     G_CALLBACK(onDecidePolicy), self);
+    g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", self);
+    IMPL->downloads = [[NSMutableArray alloc] init];
+    watchDownloads();
 
     /* Web pages have their own clipboard in WPE, which nothing else on the
      * desktop can see. Mirror it to and from AppKit's general pasteboard so a
@@ -270,8 +447,14 @@ static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
 - (void)dealloc
 {
     if (_impl) {
-        if (IMPL->webView)
+        if (IMPL->webView) {
             g_signal_handlers_disconnect_by_data(IMPL->webView, self);
+            g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", NULL);
+        }
+        /* Downloads outlive the view: they carry on into the Downloads
+         * folder, with nobody to tell. */
+        [IMPL->downloads makeObjectsPerformSelector:@selector(_forgetWebView)];
+        [IMPL->downloads release];
         if (IMPL->wpeView)
             g_signal_handlers_disconnect_by_data(IMPL->wpeView, self);
         [[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -339,14 +522,15 @@ static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
     }
 }
 
-- (void)_loadFailed:(const char *)uri message:(const char *)msg
+- (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code
 {
     id d = IMPL->frameLoadDelegate;
     if ([d respondsToSelector:@selector(webView:didFailLoadWithError:forFrame:)]) {
         NSDictionary *info = [NSDictionary dictionaryWithObjectsAndKeys:
             [NSString stringWithUTF8String:msg ?: "unknown"], NSLocalizedDescriptionKey,
             [NSString stringWithUTF8String:uri ?: ""], @"WebViewFailingURL", nil];
-        NSError *err = [NSError errorWithDomain:@"WebKitErrorDomain" code:-1 userInfo:info];
+        NSError *err = [NSError errorWithDomain:(code == NSURLErrorCancelled ? NSURLErrorDomain : WebKitErrorDomain)
+                                           code:code userInfo:info];
         [d webView:self didFailLoadWithError:err forFrame:[self mainFrame]];
     }
 }
@@ -1012,5 +1196,50 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
 - (id)frameLoadDelegate                   { return IMPL->frameLoadDelegate; }
 - (void)setUIDelegate:(id)delegate        { IMPL->uiDelegate = delegate; }
 - (id)uiDelegate                          { return IMPL->uiDelegate; }
+- (void)setDownloadDelegate:(id)delegate  { IMPL->downloadDelegate = delegate; }
+- (id)downloadDelegate                    { return IMPL->downloadDelegate; }
+
+/* ---- downloads, from the callbacks above ---- */
+
+- (void)_downloadStarted:(WebDownload *)download
+{
+    [IMPL->downloads addObject:download];
+    id d = IMPL->downloadDelegate;
+    if ([d respondsToSelector:@selector(webView:downloadDidBegin:)])
+        [d webView:self downloadDidBegin:download];
+}
+
+- (NSString *)_destinationForDownload:(WebDownload *)download suggestedFilename:(NSString *)name
+{
+    id d = IMPL->downloadDelegate;
+    if ([d respondsToSelector:@selector(webView:destinationForDownload:suggestedFilename:)])
+        return [d webView:self destinationForDownload:download suggestedFilename:name];
+    return nil;
+}
+
+- (void)_downloadProgressed:(WebDownload *)download
+{
+    id d = IMPL->downloadDelegate;
+    if ([d respondsToSelector:@selector(webView:downloadDidChangeProgress:)])
+        [d webView:self downloadDidChangeProgress:download];
+}
+
+- (void)_downloadFinished:(WebDownload *)download
+{
+    [[download retain] autorelease];
+    [IMPL->downloads removeObjectIdenticalTo:download];
+    id d = IMPL->downloadDelegate;
+    if ([d respondsToSelector:@selector(webView:downloadDidFinish:)])
+        [d webView:self downloadDidFinish:download];
+}
+
+- (void)_download:(WebDownload *)download failedWithError:(NSError *)error
+{
+    [[download retain] autorelease];
+    [IMPL->downloads removeObjectIdenticalTo:download];
+    id d = IMPL->downloadDelegate;
+    if ([d respondsToSelector:@selector(webView:download:didFailWithError:)])
+        [d webView:self download:download didFailWithError:error];
+}
 
 @end

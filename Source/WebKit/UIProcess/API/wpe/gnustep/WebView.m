@@ -703,10 +703,22 @@ static guint32 timeFromNSEvent(NSEvent *e)
 }
 
 /* Map an NSEvent key to an xkb keysym. Printable ASCII maps to itself;
- * everything else needs an explicit XKB_KEY_* constant. */
+ * everything else needs an explicit XKB_KEY_* constant.
+ *
+ * A key typed without Command or Control uses the character it produces
+ * ([e characters]): GNUstep's charactersIgnoringModifiers drops Shift as
+ * well, so Shift-2 came through as "2" instead of "@" (and Shift-1 as "1",
+ * and so on). Shortcuts keep the unmodified key, as WebKit expects. */
 static guint keysymForNSEvent(NSEvent *e)
 {
-    NSString *chars = [e charactersIgnoringModifiers];
+    NSString *chars = nil;
+    if (!([e modifierFlags] & (NSCommandKeyMask | NSControlKeyMask))) {
+        chars = [e characters];
+        if ([chars length] && [chars characterAtIndex:0] < 0x20)
+            chars = nil;
+    }
+    if (![chars length])
+        chars = [e charactersIgnoringModifiers];
     if ([chars length] == 0)
         return 0;
     unichar c = [chars characterAtIndex:0];

@@ -42,6 +42,9 @@ enum {
 @optional
 - (WebView *)webView:(WebView *)sender createWebViewWithRequest:(NSURLRequest *)request;
 - (void)webViewShow:(WebView *)sender;
+/* The page in this view called window.close(). Close the window or tab that
+ * shows it, as Apple's WebKit leaves to the application. */
+- (void)webViewClose:(WebView *)sender;
 /* A page asks for the camera and/or microphone (getUserMedia). Return YES
  * to let it have them; without this method the answer is no. Sharing the
  * screen (getDisplayMedia) isn't asked here: the window server asks the

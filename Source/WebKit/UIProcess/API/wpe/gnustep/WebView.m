@@ -17,6 +17,7 @@ NSString * const WebKitErrorDomain = @"WebKitErrorDomain";
 typedef struct GSWebViewImpl {
     WPEDisplay      *display;
     WebKitWebView   *webView;
+    BOOL             relatedPending;      /* made for window.open(), not yet handed to WebKit */
     WPEView         *wpeView;
     NSBitmapImageRep *rep;      /* current frame, RGBA premultiplied */
     WebView         *owner;     /* unretained back-pointer */
@@ -127,7 +128,9 @@ static void setUpPersistentCookieStorage(void)
 - (void)_setUpWebView;
 - (void)_applyPreferences;
 - (void)_syncClipboard:(NSTimer *)timer;
-- (WebView *)_createWebViewWithURI:(const char *)uri;
+- (WebKitWebView *)_createWebViewRelatedTo:(WebKitWebView *)related URI:(const char *)uri;
+- (void)_readyToShow;
+- (void)_close;
 - (void)_bufferRendered:(void *)bufferPtr;
 - (void)_loadChanged:(int)event;
 - (void)_loadFailed:(const char *)uri message:(const char *)msg code:(NSInteger)code;
@@ -209,16 +212,31 @@ static void onTitleChanged(GObject *o, GParamSpec *p, gpointer data)
     [(WebView *)data _titleChanged];
 }
 
-/* The page asked for a new window. Let the application make one; WebKit itself
- * gets NULL, because the new view has its own web process and cannot be handed
- * back to the opener. The request is loaded into the new view instead, so
- * window.open() and target=_blank open the page but share no script context. */
+/* The page asked for a new window (window.open, target=_blank). The
+ * application makes the view; while it does, WebView's set-up creates the
+ * new WebKitWebView as a related view of this one, so it shares this view's
+ * web process and session and WebKit loads the request into it itself. The
+ * page then gets a real window: window.opener, postMessage back to it and
+ * window.close() all work, as sign-in pop-ups (OAuth) need. */
+static WebKitWebView *creatingRelatedTo;
+
 static WebKitWebView *onCreate(WebKitWebView *v, WebKitNavigationAction *action, gpointer data)
 {
-    (void)v;
     WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : NULL;
-    [(WebView *)data _createWebViewWithURI:(request ? webkit_uri_request_get_uri(request) : NULL)];
-    return NULL;
+    return [(WebView *)data _createWebViewRelatedTo:v
+                                                URI:(request ? webkit_uri_request_get_uri(request) : NULL)];
+}
+
+static void onReadyToShow(WebKitWebView *v, gpointer data)
+{
+    (void)v;
+    [(WebView *)data _readyToShow];
+}
+
+static void onClose(WebKitWebView *v, gpointer data)
+{
+    (void)v;
+    [(WebView *)data _close];
 }
 
 static void onProgressChanged(GObject *o, GParamSpec *p, gpointer data)
@@ -414,7 +432,13 @@ static void watchDownloads(void)
     _impl = calloc(1, sizeof(GSWebViewImpl));
     IMPL->owner = self;
 
-    IMPL->display = wpe_display_headless_new();
+    /* A view made for a page's window.open() is related to the opener's
+     * view: WebKit gives it the opener's display, web process and session. */
+    WebKitWebView *related = creatingRelatedTo;
+    creatingRelatedTo = NULL;
+
+    IMPL->display = related ? WPE_DISPLAY(g_object_ref(webkit_web_view_get_display(related)))
+                            : wpe_display_headless_new();
     if (!IMPL->display) {
         NSLog(@"WebView: failed to create WPE headless display");
         return;
@@ -425,8 +449,13 @@ static void watchDownloads(void)
     wpe_display_set_available_input_devices(IMPL->display,
         (WPEAvailableInputDevices)(WPE_AVAILABLE_INPUT_DEVICE_MOUSE | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD));
 
-    IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-                                                "display", IMPL->display, NULL));
+    if (related)
+        IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+                                                    "related-view", related, NULL));
+    else
+        IMPL->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+                                                    "display", IMPL->display, NULL));
+    IMPL->relatedPending = related != NULL;
     IMPL->wpeView = webkit_web_view_get_wpe_view(IMPL->webView);
     if (!IMPL->wpeView) {
         NSLog(@"WebView: failed to obtain WPEView");
@@ -454,6 +483,10 @@ static void watchDownloads(void)
                      G_CALLBACK(onProgressChanged), self);
     g_signal_connect(IMPL->webView, "create",
                      G_CALLBACK(onCreate), self);
+    g_signal_connect(IMPL->webView, "ready-to-show",
+                     G_CALLBACK(onReadyToShow), self);
+    g_signal_connect(IMPL->webView, "close",
+                     G_CALLBACK(onClose), self);
     g_signal_connect(IMPL->webView, "decide-policy",
                      G_CALLBACK(onDecidePolicy), self);
     g_object_set_data(G_OBJECT(IMPL->webView), "gs-webview", self);
@@ -1239,11 +1272,11 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
 
 /* ---- New windows ---- */
 
-- (WebView *)_createWebViewWithURI:(const char *)uri
+- (WebKitWebView *)_createWebViewRelatedTo:(WebKitWebView *)related URI:(const char *)uri
 {
     id d = IMPL ? IMPL->uiDelegate : nil;
     if (![d respondsToSelector:@selector(webView:createWebViewWithRequest:)])
-        return nil;
+        return NULL;
 
     NSURLRequest *request = nil;
     if (uri && *uri) {
@@ -1252,18 +1285,43 @@ static void onJSFinished(GObject *src, GAsyncResult *res, gpointer data)
             request = [NSURLRequest requestWithURL:url];
     }
 
+    creatingRelatedTo = related;
     WebView *created = [d webView:self createWebViewWithRequest:request];
-    if (!created)
-        return nil;
+    creatingRelatedTo = NULL;
+    if (!created || !created->_impl)
+        return NULL;
 
-    /* Apple's API loads the request into the returned view. Applications that
-     * load it themselves simply end up loading the same URL. */
-    if (request && ![[created mainFrameURL] length])
-        [[created mainFrame] loadRequest:request];
+    GSWebViewImpl *c = (GSWebViewImpl *)created->_impl;
+    if (!c->relatedPending) {
+        /* The application handed back a view it already had, or made the
+         * view some other way: it isn't related, so WebKit can't use it.
+         * Load the request there instead; the page opens without an opener. */
+        if (request)
+            [[created mainFrame] loadRequest:request];
+        if ([d respondsToSelector:@selector(webViewShow:)])
+            [d webViewShow:created];
+        return NULL;
+    }
 
+    /* WebKit loads the request into the new view and asks for it to be
+     * shown (ready-to-show) once the page's window features are known. The
+     * new view stays owned by its WebView, which keeps the reference. */
+    c->relatedPending = NO;
+    return c->webView;
+}
+
+- (void)_readyToShow
+{
+    id d = IMPL->uiDelegate;
     if ([d respondsToSelector:@selector(webViewShow:)])
-        [d webViewShow:created];
-    return created;
+        [d webViewShow:self];
+}
+
+- (void)_close
+{
+    id d = IMPL->uiDelegate;
+    if ([d respondsToSelector:@selector(webViewClose:)])
+        [d webViewClose:self];
 }
 
 /* ---- Delegates ---- */

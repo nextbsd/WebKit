@@ -3855,6 +3855,16 @@ void MediaPlayerPrivateGStreamer::configureVideoDecoder(GstElement* decoder)
         // platform. This also helps with processing metrics gathering. When using the default value
         // the decoder introduces artificial processing latency reflecting the maximum number of threads.
         g_object_set(decoder, "max-threads", 2, nullptr);
+
+        // With direct rendering, avdec_* decodes into buffers from the downstream pool, which
+        // with the GL sink is a GstGLBufferPool. libav keeps references to the frames it still
+        // needs (VP9 and AV1 reference frames), so gst_video_decoder_finish_frame() finds the
+        // output buffer non-writable and copies it: a GstGLMemory copy into freshly allocated
+        // GL textures and pixel buffers for most frames. With Mesa that churn leaks GPU
+        // buffer objects (several MB/s while YouTube plays VP9). Decoding into libav's own
+        // memory and copying once into a pooled buffer keeps memory flat.
+        if (gstObjectHasProperty(decoder, "direct-rendering"_s))
+            g_object_set(decoder, "direct-rendering", FALSE, nullptr);
     } else {
         // WebKitMediaSrc is emitting still-frame events to work around stalls caused by avdec_* decoders.
         // It does so regardless of the decoder we are actually using (see details in the comment there).

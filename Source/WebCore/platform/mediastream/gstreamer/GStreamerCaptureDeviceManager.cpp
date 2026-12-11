@@ -133,6 +133,7 @@ void GStreamerCaptureDeviceManager::devicesChanged()
     stopMonitor();
     m_gstreamerDevices.clear();
     m_devices.clear();
+    m_speakerDevices.clear();
 }
 
 void GStreamerCaptureDeviceManager::deviceWillBeRemoved(const String& persistentId)
@@ -313,6 +314,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
 {
     GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Refreshing capture devices");
     m_devices.clear();
+    m_speakerDevices.clear();
     m_gstreamerDevices.clear();
     if (m_isTearingDown)
         return;
